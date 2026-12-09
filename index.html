@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+    <title>Mini Shooter</title>
+    <style>
+        body { margin: 0; overflow: hidden; background: #222; touch-action: none; }
+        canvas { display: block; }
+        #ui { position: fixed; top: 10px; left: 10px; color: white; font-family: monospace; }
+    </style>
+</head>
+<body>
+    <canvas id="gameCanvas"></canvas>
+    <div id="ui">HP: <span id="hp">100</span></div>
+
+    <script>
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+        const hpElement = document.getElementById('hp');
+
+        // === НАСТРОЙКИ ===
+        // ВСТАВЬ СЮДА АДРЕС ТВОЕГО СЕРВЕРА НА RENDER (например, wss://my-shooter.onrender.com)
+        const SERVER_URL = 'wss://YOUR_SERVER.onrender.com'; 
+        const MAP_SIZE = 2000;
+        
+        let ws;
+        let myId = null;
+        let gameState = { players: [], bullets: [] };
+        let camera = { x: 0, y: 0 };
+        let input = { up: false, down: false, left: false, right: false };
+        let lastShoot = 0;
+        let targetAngle = 0;
+
+        // Ресайз
+        function resize() {
+            canvas.width = window.innerWidth;
+            canvas.height = window.innerHeight;
+        }
+        window.addEventListener('resize', resize);
+        resize();
+
+        // Подключение
+        function connect() {
+            ws = new WebSocket(SERVER_URL);
+            
+            ws.onopen = () => console.log('Connected to server');
+            
+            ws.onmessage = (event) => {
+                const msg = JSON.parse(event.data);
+                if (msg.type === 'state') {
+                    gameState = msg.data;
+                    
+                    // Находим себя
+                    const me = gameState.players.find(p => p.id === myId);
+                    if (!me && gameState.players.length > 0 && !myId) {
+                        // Первый игрок, которого мы видим, скорее всего мы (упрощение)
+                        // В реальном проекте сервер должен присылать свой ID
+                    }
+                    if (me) {
+                        hpElement.textContent = me.hp;
+                        // Плавная камера
+                        camera.x += (me.x - canvas.width/2 - camera.x) * 0.1;
+                        camera.y += (me.y - canvas.height/2 - camera.y) * 0.1;
+                    }
+                }
+            };
+
+            ws.onclose = () => setTimeout(connect, 2000);
+        }
+
+        // Получаем свой ID (нужно доработать на сервере, но для теста сгенерим локально)
+        // В реальном коде сервер должен прислать 'welcome' с id
+        myId = Math.random().toString(36).substr(2, 9); 
+        connect();
+
+        // Управление (виртуальный джойстик через касания)
+        let touchStart = null;
+        canvas.addEventListener('touchstart', (e) => {
+            const touch = e.touches[0];
+            touchStart = { x: touch.clientX, y: touch.clientY };
+        });
+
+        canvas.addEventListener('touchmove', (e) => {
+            if (!touchStart) return;
+            const touch = e.touches[0];
+            const dx = touch.clientX - touchStart.x;
+            const dy = touch.clientY - touchStart.y;
+            
+            input.left = dx < -20;
+            input.right = dx > 20;
+            input.up = dy < -20;
+            input.down = dy > 20;
+
+            // Стрельба при сильном свайпе
+            if (Math.abs(dx) > 50 || Math.abs(dy) > 50) {
+                targetAngle = Math.atan2(dy, dx);
+                shoot();
+            }
+        });
+
+        canvas.addEventListener('touchend', () => {
+            touchStart = null;
+            input = { up: false, down: false, left: false, right: false };
+        });
+
+        // Отправка ввода
+        setInterval(() => {
+            if (ws && ws.readyState === WebSocket.OPEN) {
+                ws.send(JSON.stringify({ type: 'input', data: input }));
+            }
+        }, 50);
+
+        function shoot() {
+            const now = Date.now();
+            if (now - lastShoot < 300) return;
+            lastShoot = now;
+            if (ws && ws.readyState === WebSocket.OPEN) {
+                ws.send(JSON.stringify({ type: 'shoot', angle: targetAngle }));
+            }
+        }
+
+        // Отрисовка
+        function render() {
+            ctx.fillStyle = '#2c3e50';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+            // Сетка (для ощущения движения)
+            ctx.strokeStyle = '#34495e';
+            ctx.lineWidth = 1;
+            const gridSize = 100;
+            const offsetX = -camera.x % gridSize;
+            const offsetY = -camera.y % gridSize;
+            
+            for (let x = offsetX; x < canvas.width; x += gridSize) {
+                ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, canvas.height); ctx.stroke();
+            }
+            for (let y = offsetY; y < canvas.height; y += gridSize) {
+                ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(canvas.width, y); ctx.stroke();
+            }
+
+            // Игроки
+            gameState.players.forEach(p => {
+                const sx = p.x - camera.x;
+                const sy = p.y - camera.y;
+                
+                ctx.fillStyle = p.color;
+                ctx.beginPath();
+                ctx.arc(sx, sy, 20, 0, Math.PI * 2);
+                ctx.fill();
+                
+                // HP бар
+                ctx.fillStyle = 'red';
+                ctx.fillRect(sx - 20, sy - 30, 40, 5);
+                ctx.fillStyle = 'lime';
+                ctx.fillRect(sx - 20, sy - 30, 40 * (p.hp / 100), 5);
+            });
+
+            // Пули
+            ctx.fillStyle = '#f1c40f';
+            gameState.bullets.forEach(b => {
+                const sx = b.x - camera.x;
+                const sy = b.y - camera.y;
+                ctx.beginPath();
+                ctx.arc(sx, sy, 4, 0, Math.PI * 2);
+                ctx.fill();
+            });
+
+            requestAnimationFrame(render);
+        }
+
+        render();
+    </script>
+</body>
+</html>
